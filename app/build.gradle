@@ -1,0 +1,13 @@
+plugins { id 'com.android.application' }
+android {
+ namespace 'com.galaxyinspector.mobile.v5'
+ compileSdk 35
+ defaultConfig { applicationId 'com.galaxyinspector.mobile.v5'; minSdk 31; targetSdk 35; versionCode 5; versionName '5.0-alpha' }
+ packaging { resources { excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*', 'META-INF/versions/9/OSGI-INF/MANIFEST.MF'] } }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+dependencies {
+ implementation 'com.github.MuntashirAkon:libadb-android:3.1.1'
+ implementation 'org.conscrypt:conscrypt-android:2.5.3'
+ implementation 'org.bouncycastle:bcpkix-jdk18on:1.79'
+}

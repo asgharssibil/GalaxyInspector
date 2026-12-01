@@ -2,23 +2,19 @@ name: Build Galaxy Inspector V5
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths:
-      - 'GalaxyInspector-V5-LocalADB-Source.zip'
+      - 'app/**'
+      - '*.gradle'
+      - 'gradle.properties'
       - '.github/workflows/build.yml'
 permissions:
   contents: write
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Extract original V5 project
-        run: |
-          test -f GalaxyInspector-V5-LocalADB-Source.zip
-          mkdir source
-          unzip -q GalaxyInspector-V5-LocalADB-Source.zip -d source
-          test -f source/app/build.gradle
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -29,11 +25,10 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Compile
-        working-directory: source
         run: gradle --no-daemon :app:assembleDebug
       - name: Verify and rename APK
         run: |
-          cp source/app/build/outputs/apk/debug/app-debug.apk GalaxyInspector-V5.apk
+          cp app/build/outputs/apk/debug/app-debug.apk GalaxyInspector-V5.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose GalaxyInspector-V5.apk
           sha256sum GalaxyInspector-V5.apk
       - uses: actions/upload-artifact@v4
