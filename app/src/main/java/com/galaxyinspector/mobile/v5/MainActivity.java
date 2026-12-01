@@ -51,6 +51,7 @@ public class MainActivity extends Activity {
     private long generation=0;
     private String script;
     private WebView web;
+    private ReleaseUpdater updater;
     static class Manager extends AbsAdbConnectionManager {
         final PrivateKey key; final Certificate cert;
         Manager(Context ctx) throws Exception {
@@ -119,7 +120,7 @@ public class MainActivity extends Activity {
         put(d,"max_cpu",file("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"));
         return d;
     }
-    @Override public void onCreate(Bundle b){super.onCreate(b);setupNotice();try{
+    @Override public void onCreate(Bundle b){super.onCreate(b);setupNotice();updater=new ReleaseUpdater(this);try{
         script=read(getAssets().open("scan.sh"),16000);
         String html=read(getAssets().open("index.html"),200000).replace("__NATIVE_JSON__",snapshot().toString().replace("<","\\u003c").replace("\u2028","\\u2028").replace("\u2029","\\u2029"));
         web=new WebView(this);web.getSettings().setJavaScriptEnabled(true);web.getSettings().setDomStorageEnabled(true);web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);web.getSettings().setBlockNetworkLoads(true);
@@ -310,7 +311,7 @@ public class MainActivity extends Activity {
         AdbStream stream=activeStream;if(stream!=null)new Thread(()->{try{stream.close();}catch(Exception ignored){}}).start();
         if(job==null){busy=false;update(generation,"error",reason,"");clearNotice();}
     }
-    @Override protected void onDestroy(){cancel("عملیات متوقف شد.");worker.shutdownNow();try{unregisterReceiver(codeReceiver);}catch(Exception ignored){}if(web!=null){web.removeJavascriptInterface("GalaxyNative");web.destroy();}super.onDestroy();}
+    @Override protected void onDestroy(){cancel("عملیات متوقف شد.");worker.shutdownNow();if(updater!=null)updater.close();try{unregisterReceiver(codeReceiver);}catch(Exception ignored){}if(web!=null){web.removeJavascriptInterface("GalaxyNative");web.destroy();}super.onDestroy();}
     private volatile boolean capacityActive=false, foreground=false;
     @Override protected void onStart(){super.onStart();foreground=true;}
     @Override protected void onStop(){foreground=false;endCapacity();super.onStop();}
@@ -347,6 +348,10 @@ public class MainActivity extends Activity {
         return o.toString();
     }
     final class Bridge {
+        @JavascriptInterface public String updateStatus(){return updater.status();}
+        @JavascriptInterface public void updateCheck(){updater.check();}
+        @JavascriptInterface public void updateDownload(){if(!busy&&!capacityActive)updater.download();}
+        @JavascriptInterface public void updateInstall(){if(!busy&&!capacityActive)updater.install();}
         @JavascriptInterface public String capacityStart(String mode){return beginCapacity(mode);}
         @JavascriptInterface public String capacitySample(){return capacityReading();}
         @JavascriptInterface public void capacityStop(){endCapacity();}

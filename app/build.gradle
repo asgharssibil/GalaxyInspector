@@ -2,7 +2,7 @@ plugins { id 'com.android.application' }
 android {
  namespace 'com.galaxyinspector.mobile.v5'
  compileSdk 35
- defaultConfig { applicationId 'com.phoneinspector.mobile.v611'; minSdk 26; targetSdk 35; versionCode 10; versionName '6.1.1-alpha' }
+ defaultConfig { applicationId 'com.phoneinspector.mobile'; minSdk 26; targetSdk 35; versionCode 11; versionName '6.2.0' }
  packaging { resources { excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*', 'META-INF/versions/9/OSGI-INF/MANIFEST.MF'] } }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
