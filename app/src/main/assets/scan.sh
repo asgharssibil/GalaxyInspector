@@ -63,4 +63,18 @@ readone camera_wide_module /sys/class/camera/rear/rear2_moduleid
 readone panel_secondary /sys/class/lcd/panel/manufacture_code
 readone kernel_uptime /proc/uptime
 printf 'selinux_actual=%s\n' "$(getenforce 2>/dev/null)"
+# Candidate read-only OEM nodes; availability depends on firmware. Never claim presence if blocked.
+readone battery_qr "$B/batt_qr_code" "$B/qr_code"
+readone battery_id_alt "$B/batt_serial_number" "$B/battery_serial_number"
+readone battery_factory_date "$B/batt_factory_date" "$B/batt_manufacture_date"
+readone panel_unique_id /sys/class/lcd/panel/unique_id /sys/class/lcd/panel/octa_id
+readone panel_manufacture /sys/class/lcd/panel/manufacture_date
+readone touch_vendor /sys/class/sec/tsp/vendor /sys/class/sec/tsp/tsp_vendor
+readone touch_fw /sys/class/sec/tsp/firmware_version /sys/class/sec/tsp/fw_ver_ic
+prop board_serial ro.boot.board_serialno
+readone ufs_alt_serial /sys/class/scsi_device/0:0:0:0/device/serial
+readone fingerprint_type /sys/class/fingerprint/fingerprint/type /sys/class/fingerprint/fingerprint/sensor_type
+readone fingerprint_sensor /sys/class/fingerprint/fingerprint/name
+readone camera_rear_sensor /sys/class/camera/rear/rear_sensorid
+readone camera_front_sensor /sys/class/camera/front/front_sensorid
 echo 'GI_SCAN_V5_END'
