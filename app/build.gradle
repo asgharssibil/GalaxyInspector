@@ -9,5 +9,13 @@ android {
 dependencies {
  implementation 'com.github.MuntashirAkon:libadb-android:3.1.1'
  implementation 'org.conscrypt:conscrypt-android:2.5.3'
- implementation 'org.bouncycastle:bcpkix-jdk15to18:1.81'
+ implementation 'org.bouncycastle:bcpkix-jdk18on:1.81'
+}
+
+// Use a single Bouncy Castle provider family across all transitive dependencies.
+configurations.configureEach {
+ resolutionStrategy.dependencySubstitution {
+  substitute module('org.bouncycastle:bcprov-jdk15to18') using module('org.bouncycastle:bcprov-jdk18on:1.81')
+  substitute module('org.bouncycastle:bcutil-jdk15to18') using module('org.bouncycastle:bcutil-jdk18on:1.81')
+ }
 }
