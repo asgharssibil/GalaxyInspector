@@ -3,6 +3,14 @@ package com.galaxyinspector.mobile.v5;
 import android.app.*;
 import android.content.*;
 import android.os.*;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
+import android.content.pm.PackageManager;
+import android.util.AtomicFile;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.cert.CertificateFactory;
 import android.hardware.SensorManager;
 import android.hardware.camera2.CameraManager;
 import android.provider.Settings;
@@ -25,7 +33,15 @@ import io.github.muntashirakon.adb.AdbStream;
 
 public class MainActivity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
-    private final ScheduledExecutorService timer=Executors.newSingleThreadScheduledExecutor();
+    private final LinkedBlockingQueue<String> codes=new LinkedBlockingQueue<>(1);
+    private static final String SECURE="android.permission.WRITE_SECURE_SETTINGS";
+    private static final String WIFI="adb_wifi_enabled";
+    private static final String CHANNEL="gi_setup";
+    private static final int NOTICE=51;
+    private volatile int originalWifi=-1;
+    private volatile boolean cancelled=false;
+    private volatile boolean pendingConsent=false;
+    private BroadcastReceiver codeReceiver;
     private volatile Future<?> job;
     private volatile AdbStream activeStream;
     private volatile Manager manager;
@@ -35,18 +51,28 @@ public class MainActivity extends Activity {
     private String script;
     private WebView web;
     static class Manager extends AbsAdbConnectionManager {
-        final java.security.KeyPair key; final Certificate cert;
-        Manager() throws Exception {
-            setApi(Build.VERSION.SDK_INT); setTimeout(15,TimeUnit.SECONDS);
-            setHostAddress("127.0.0.1");
-            KeyPairGenerator g=KeyPairGenerator.getInstance("RSA"); g.initialize(2048); key=g.generateKeyPair();
-            X500Name name=new X500Name("CN=Galaxy Inspector V5");
-            long now=System.currentTimeMillis();
-            cert=new JcaX509CertificateConverter().getCertificate(new JcaX509v3CertificateBuilder(name,new BigInteger(128,new SecureRandom()).add(BigInteger.ONE),new Date(now-86400000L),new Date(now+31536000000L),name,key.getPublic()).build(new JcaContentSignerBuilder("SHA256withRSA").build(key.getPrivate())));
+        final PrivateKey key; final Certificate cert;
+        Manager(Context ctx) throws Exception {
+            setApi(Build.VERSION.SDK_INT); setTimeout(12,TimeUnit.SECONDS); setHostAddress("127.0.0.1");
+            AtomicFile f=new AtomicFile(new File(ctx.getNoBackupFilesDir(),"local-adb-identity"));
+            if(f.getBaseFile().exists()){
+                try(DataInputStream in=new DataInputStream(f.openRead())){
+                    int n=in.readInt();if(n<1||n>8192)throw new IOException("key length");
+                    byte[] k=new byte[n];in.readFully(k);int c=in.readInt();if(c<1||c>8192)throw new IOException("cert length");
+                    byte[] bytes=new byte[c];in.readFully(bytes);
+                    key=KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(k));
+                    cert=CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(bytes));
+                }
+            }else{
+                KeyPairGenerator gen=KeyPairGenerator.getInstance("RSA");gen.initialize(2048);KeyPair kp=gen.generateKeyPair();key=kp.getPrivate();
+                X500Name name=new X500Name("CN=Galaxy Inspector 5.1");long now=System.currentTimeMillis();
+                cert=new JcaX509CertificateConverter().getCertificate(new JcaX509v3CertificateBuilder(name,new BigInteger(128,new SecureRandom()).add(BigInteger.ONE),new Date(now-86400000L),new Date(now+5L*31536000000L),name,kp.getPublic()).build(new JcaContentSignerBuilder("SHA256withRSA").build(key)));
+                FileOutputStream out=f.startWrite();try{DataOutputStream d=new DataOutputStream(out);byte[] k=key.getEncoded(),c=cert.getEncoded();d.writeInt(k.length);d.write(k);d.writeInt(c.length);d.write(c);d.flush();f.finishWrite(out);}catch(Exception e){f.failWrite(out);throw e;}
+            }
         }
-        @Override protected PrivateKey getPrivateKey(){return key.getPrivate();}
+        @Override protected PrivateKey getPrivateKey(){return key;}
         @Override protected Certificate getCertificate(){return cert;}
-        @Override protected String getDeviceName(){return "Galaxy Inspector V5";}
+        @Override protected String getDeviceName(){return "Galaxy Inspector 5.1";}
     }
     private static String read(InputStream in,int max) throws IOException {
         try(InputStream input=in; ByteArrayOutputStream out=new ByteArrayOutputStream()) {
@@ -92,7 +118,7 @@ public class MainActivity extends Activity {
         put(d,"max_cpu",file("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"));
         return d;
     }
-    @Override public void onCreate(Bundle b){super.onCreate(b);try{
+    @Override public void onCreate(Bundle b){super.onCreate(b);setupNotice();try{
         script=read(getAssets().open("scan.sh"),16000);
         String html=read(getAssets().open("index.html"),200000).replace("__NATIVE_JSON__",snapshot().toString().replace("<","\\u003c").replace("\u2028","\\u2028").replace("\u2029","\\u2029"));
         web=new WebView(this);web.getSettings().setJavaScriptEnabled(true);web.getSettings().setDomStorageEnabled(true);web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);web.getSettings().setBlockNetworkLoads(true);
@@ -103,7 +129,7 @@ public class MainActivity extends Activity {
     private static int port(String s){if(s==null||!s.matches("[0-9]{1,5}"))throw new IllegalArgumentException();int p=Integer.parseInt(s);if(p<1||p>65535)throw new IllegalArgumentException();return p;}
     private boolean complete(String raw){List<String> l=Arrays.asList(raw.replace("\r","").split("\n"));return l.contains("GI_SCAN_V5_BEGIN")&&l.contains("GI_SCAN_V5_END")&&l.contains("scan_uid=2000")&&l.contains("device_model="+Build.MODEL);}
     private String runScan(Manager m,int p) throws Exception {
-        if(!m.connect("127.0.0.1",p)&&!m.isConnected())throw new IOException("Not connected");
+        if(!m.isConnected())throw new IOException("Not connected");
         // Fixed asset only; no externally provided command or host.
         String command="shell:/system/bin/timeout 45 /system/bin/sh -c '"+script.replace("'","'\\''")+"'";
         ByteArrayOutputStream out=new ByteArrayOutputStream();
@@ -112,22 +138,180 @@ public class MainActivity extends Activity {
         }}finally{activeStream=null;}
         String raw=out.toString("UTF-8");if(!complete(raw))throw new IOException("Incomplete or different device");return raw;
     }
-    private synchronized String start(boolean pair,String p,String code){
-        if(busy)return "busy";final int prt;try{prt=port(p);if(pair&&(code==null||!code.matches("[0-9]{6}")))throw new IllegalArgumentException();}catch(Exception e){return "invalid";}
-        busy=true;final long id=++generation;update(id,"busy",pair?"در حال جفت‌سازی…":"در حال اسکن…","");
-        job=worker.submit(()->{try{
-            if(pair){if(manager==null)manager=new Manager();if(!manager.pair("127.0.0.1",prt,code))throw new IOException("Pair rejected");update(id,"done","جفت‌سازی موفق؛ پورت اصلی ADB را وارد کن.","");}
-            else {if(manager==null)throw new IOException("Pair first");String raw=runScan(manager,prt);update(id,"done","اسکن تکمیل شد.",raw);}
-        }catch(Exception|LinkageError e){update(id,"error","عملیات ناموفق: "+e.getClass().getSimpleName()+"؛ پورت، کد و Wireless debugging را بررسی کن.","");}
-        finally{if(!pair&&manager!=null)try{manager.disconnect();}catch(Exception ignored){} synchronized(MainActivity.this){if(generation==id)busy=false;}}});
-        timer.schedule(()->{synchronized(MainActivity.this){if(busy&&generation==id)cancel("مهلت عملیات تمام شد.");}},pair?40:70,TimeUnit.SECONDS);return "started";
+    private boolean secure(){return checkSelfPermission(SECURE)==PackageManager.PERMISSION_GRANTED;}
+    private int wifi(){try{return Settings.Global.getInt(getContentResolver(),WIFI,-1);}catch(Exception e){return -1;}}
+    private boolean setWifi(int value){try{return secure()&&Settings.Global.putInt(getContentResolver(),WIFI,value);}catch(Exception e){return false;}}
+    private void checkCancel() throws InterruptedException {if(cancelled||Thread.currentThread().isInterrupted())throw new InterruptedException();}
+    private void setupNotice(){
+        NotificationManager nm=getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL,"اتصال امن برای تست",NotificationManager.IMPORTANCE_HIGH));
+        codeReceiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){
+            if(!busy||!getPackageName().concat(".PAIR_CODE").equals(i.getAction()))return;
+            Bundle b=RemoteInput.getResultsFromIntent(i);if(b!=null){CharSequence v=b.getCharSequence("code");if(v!=null)submitCode(v.toString());}
+        }};
+        IntentFilter filter=new IntentFilter(getPackageName()+".PAIR_CODE");
+        if(Build.VERSION.SDK_INT>=33)registerReceiver(codeReceiver,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(codeReceiver,filter);
     }
-    private synchronized void cancel(String reason){if(!busy)return;long id=++generation;update(id,"error",reason,"");if(job!=null)job.cancel(true);AdbStream stream=activeStream;if(stream!=null)timer.execute(()->{try{stream.close();}catch(Exception ignored){}});busy=false;}
-    @Override protected void onDestroy(){cancel("عملیات متوقف شد.");worker.shutdownNow();timer.shutdown();if(web!=null){web.removeJavascriptInterface("GalaxyNative");web.destroy();}super.onDestroy();}
+    private void notice(String msg,boolean reply){
+        runOnUiThread(()->{try{
+            Notification.Builder b=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_search).setContentTitle("Galaxy Inspector").setContentText(msg).setStyle(new Notification.BigTextStyle().bigText(msg)).setOnlyAlertOnce(true).setOngoing(true);
+            Intent back=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            b.setContentIntent(PendingIntent.getActivity(this,51,back,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT));
+            if(reply){
+                Intent i=new Intent(getPackageName()+".PAIR_CODE").setPackage(getPackageName());
+                PendingIntent pi=PendingIntent.getBroadcast(this,52,i,PendingIntent.FLAG_MUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+                RemoteInput input=new RemoteInput.Builder("code").setLabel("کد ۶ رقمی").build();
+                b.addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_edit,"وارد کردن کد",pi).addRemoteInput(input).build());
+            }
+            getSystemService(NotificationManager.class).notify(NOTICE,b.build());
+        }catch(Exception ignored){}});
+    }
+    private void clearNotice(){runOnUiThread(()->getSystemService(NotificationManager.class).cancel(NOTICE));}
+    private void openWireless(){
+        runOnUiThread(()->{
+            try{startActivity(new Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS"));return;}catch(Exception ignored){}
+            try{startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));}catch(Exception e){try{startActivity(new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS));}catch(Exception ignored){}}
+        });
+    }
+    private String submitCode(String code){
+        if(!busy||code==null)return "invalid";
+        code=code.trim().replace('۰','0').replace('۱','1').replace('۲','2').replace('۳','3').replace('۴','4').replace('۵','5').replace('۶','6').replace('۷','7').replace('۸','8').replace('۹','9');
+        if(!code.matches("[0-9]{6}"))return "invalid";
+        codes.clear();codes.offer(code);return "accepted";
+    }
+    private boolean isLocal(InetAddress addr){
+        if(addr==null)return false;if(addr.isLoopbackAddress())return true;
+        try{return NetworkInterface.getByInetAddress(addr)!=null;}catch(Exception e){return false;}
+    }
+    // Discover local ADB TLS services only. Never connect to a network peer.
+    private int discover(String type,long millis) throws Exception {
+        NsdManager nsd=getSystemService(NsdManager.class);if(nsd==null)throw new IOException("NSD unavailable");
+        LinkedBlockingQueue<NsdServiceInfo> found=new LinkedBlockingQueue<>();
+        NsdManager.DiscoveryListener dl=new NsdManager.DiscoveryListener(){
+            @Override public void onDiscoveryStarted(String s){}
+            @Override public void onStartDiscoveryFailed(String s,int e){}
+            @Override public void onStopDiscoveryFailed(String s,int e){}
+            @Override public void onDiscoveryStopped(String s){}
+            @Override public void onServiceFound(NsdServiceInfo s){found.offer(s);}
+            @Override public void onServiceLost(NsdServiceInfo s){}
+        };
+        long end=SystemClock.elapsedRealtime()+millis;
+        nsd.discoverServices(type,NsdManager.PROTOCOL_DNS_SD,dl);
+        try{
+            while(SystemClock.elapsedRealtime()<end){
+                checkCancel();NsdServiceInfo s=found.poll(300,TimeUnit.MILLISECONDS);if(s==null)continue;
+                CountDownLatch latch=new CountDownLatch(1);java.util.concurrent.atomic.AtomicReference<NsdServiceInfo> result=new java.util.concurrent.atomic.AtomicReference<>();
+                try{nsd.resolveService(s,new NsdManager.ResolveListener(){
+                    @Override public void onResolveFailed(NsdServiceInfo i,int e){latch.countDown();}
+                    @Override public void onServiceResolved(NsdServiceInfo i){result.set(i);latch.countDown();}
+                });}catch(Exception e){continue;}
+                latch.await(2500,TimeUnit.MILLISECONDS);NsdServiceInfo q=result.get();
+                if(q!=null&&isLocal(q.getHost())&&q.getPort()>0&&q.getPort()<=65535)return q.getPort();
+            }return -1;
+        }finally{try{nsd.stopServiceDiscovery(dl);}catch(Exception ignored){}}
+    }
+    private int connectLocal(Manager m) throws Exception {
+        for(int i=0;i<2;i++){
+            checkCancel();int p=discover("_adb-tls-connect._tcp.",6500);
+            if(p>0){try{if(m.connect("127.0.0.1",p)||m.isConnected())return p;}catch(Exception e){try{m.disconnect();}catch(Exception ignored){}}}
+        }
+        throw new IOException("No local TLS connection");
+    }
+    private boolean grantAuto(Manager m){
+        if(secure())return true;
+        try(AdbStream stream=m.openStream("shell:pm grant "+getPackageName()+" android.permission.WRITE_SECURE_SETTINGS")){
+            activeStream=stream;try(InputStream in=stream.openInputStream()){read(in,16000);}
+        }catch(Exception ignored){}finally{activeStream=null;}
+        for(int i=0;i<10&&!secure();i++){try{Thread.sleep(100);}catch(InterruptedException e){Thread.currentThread().interrupt();break;}}
+        return secure();
+    }
+    private String restore(Manager m,int initial){
+        if(initial==1)return "اتصال قطع شد؛ Wireless debugging از قبل روشن بود و تغییر نکرد.";
+        if(initial!=0)return "اتصال قطع شد؛ وضعیت اولیه مشخص نبود، تنظیم را دستی بررسی کن.";
+        if(wifi()==0)return "Wireless debugging خاموش است.";
+        if(secure())setWifi(0);
+        else if(m!=null&&m.isConnected()){
+            try(AdbStream stream=m.openStream("shell:settings put global adb_wifi_enabled 0")){
+                activeStream=stream;try(InputStream in=stream.openInputStream()){read(in,16000);}
+            }catch(Exception ignored){}finally{activeStream=null;}
+        }
+        for(int i=0;i<15&&wifi()!=0;i++){try{Thread.sleep(100);}catch(InterruptedException e){break;}}
+        return wifi()==0?"Wireless debugging به وضعیت خاموش اولیه برگشت.":"خاموش شدن خودکار تأیید نشد؛ Wireless debugging را دستی خاموش کن.";
+    }
+    private synchronized String startEasy(boolean auto){
+        if(busy)return "busy";busy=true;cancelled=false;codes.clear();originalWifi=wifi();
+        final long id=++generation;update(id,"busy","آماده‌سازی تست…","");
+        runOnUiThread(()->{
+            if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED){
+                pendingConsent=auto;requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},51);
+            }else launchEasy(id,auto);
+        });
+        return "started";
+    }
+    @Override public void onRequestPermissionsResult(int req,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(req,permissions,results);
+        if(req==51&&busy&&!cancelled)launchEasy(generation,pendingConsent);
+    }
+    private void launchEasy(long id,boolean auto){
+        job=worker.submit(()->{
+            String raw="",error="";Manager m=null;int initial=originalWifi;boolean optGranted=false;
+            try{
+                checkCancel();if(manager==null)manager=new Manager(this);m=manager;
+                if(wifi()!=1&&auto&&secure())setWifi(1);
+                if(wifi()!=1){
+                    update(id,"busy","Wireless debugging را در صفحه تنظیمات روشن کن؛ در صورت نمایش پیام شبکه، فقط شبکه مورد اعتماد را تأیید کن.","");
+                    notice("در تنظیمات Wireless debugging را روشن کن.",false);openWireless();
+                    long until=SystemClock.elapsedRealtime()+120000;
+                    while(wifi()!=1&&SystemClock.elapsedRealtime()<until){checkCancel();Thread.sleep(500);}
+                    if(wifi()!=1)throw new IOException("Wireless debugging is off");
+                }
+                checkCancel();int p=-1;
+                if(getPreferences(MODE_PRIVATE).getBoolean("paired",false)){
+                    update(id,"busy","در حال پیدا کردن خودکار اتصال قبلی…","");
+                    try{p=connectLocal(m);}catch(Exception e){checkCancel();}
+                }
+                if(p<0){
+                    update(id,"busy","در Wireless debugging گزینه Pair device with pairing code را بزن. کد را از اعلان وارد کن؛ در صورت نبود اعلان از Split screen و کادر برنامه استفاده کن.","");
+                    notice("Pair device with pairing code را بزن؛ کد را از همین اعلان وارد کن.",true);
+                    openWireless();long until=SystemClock.elapsedRealtime()+120000;int pp=-1;
+                    while(pp<0&&SystemClock.elapsedRealtime()<until){checkCancel();pp=discover("_adb-tls-pairing._tcp.",6500);}
+                    if(pp<0)throw new IOException("Pairing service not found");
+                    update(id,"busy","پورت جفت‌سازی پیدا شد. فقط کد شش رقمی را از اعلان یا کادر برنامه وارد کن.","");
+                    notice("پورت پیدا شد؛ کد شش رقمی را وارد کن.",true);
+                    String code=null;while(code==null&&SystemClock.elapsedRealtime()<until){checkCancel();code=codes.poll(500,TimeUnit.MILLISECONDS);}
+                    if(code==null)throw new IOException("Pairing code expired");
+                    if(!m.pair("127.0.0.1",pp,code))throw new IOException("Pair rejected");
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("paired",true).apply();
+                    update(id,"busy","جفت‌سازی موفق؛ اتصال و اسکن خودکار…","");notice("جفت‌سازی موفق؛ به برنامه برگرد.",false);p=connectLocal(m);
+                }
+                checkCancel();
+                if(auto){update(id,"busy","در حال فعال‌سازی اختیاری کنترل اتصال برای دفعات بعد…","");optGranted=grantAuto(m);}
+                checkCancel();update(id,"busy","در حال خواندن اطلاعات باتری و قطعات…","");notice("اسکن عمیق در حال اجراست.",false);
+                raw=runScan(m,p);
+            }catch(InterruptedException e){error="عملیات لغو شد.";}
+            catch(Exception|LinkageError e){error="اسکن کامل نشد: "+e.getClass().getSimpleName()+" / "+String.valueOf(e.getMessage())+". اتصال وای‌فای، اجازه سامسونگ و وضعیت جفت‌سازی را بررسی کن.";}
+            finally{
+                Thread.interrupted();
+                String cleanup;try{cleanup=restore(m,initial);}catch(Exception|LinkageError e){cleanup="بازیابی تأیید نشد؛ Wireless debugging را دستی بررسی کن.";}
+                if(m!=null)try{m.disconnect();}catch(Exception ignored){}
+                clearNotice();codes.clear();synchronized(MainActivity.this){busy=false;job=null;}
+                String suffix=" "+cleanup+(auto?(optGranted||secure()?" مجوز اختیاری کنترل اتصال حفظ شد.":" مجوز خودکار تأیید نشد؛ نوبت بعد ممکن است نیاز به روشن کردن دستی باشد."):"");
+                if(error.isEmpty()&&!raw.isEmpty()&&!cancelled)update(id,"done","اسکن تکمیل شد."+suffix,raw);else update(id,"error",(error.isEmpty()?"عملیات لغو شد.":error)+suffix,"");
+            }
+        });
+    }
+    private synchronized void cancel(String reason){
+        if(!busy)return;cancelled=true;codes.clear();if(job!=null)job.cancel(true);
+        AdbStream stream=activeStream;if(stream!=null)new Thread(()->{try{stream.close();}catch(Exception ignored){}}).start();
+        if(job==null){busy=false;update(generation,"error",reason,"");clearNotice();}
+    }
+    @Override protected void onDestroy(){cancel("عملیات متوقف شد.");worker.shutdownNow();try{unregisterReceiver(codeReceiver);}catch(Exception ignored){}if(web!=null){web.removeJavascriptInterface("GalaxyNative");web.destroy();}super.onDestroy();}
     final class Bridge {
         @JavascriptInterface public String localStatus(){return status;}
-        @JavascriptInterface public String startPair(String p,String code){return start(true,p,code);}
-        @JavascriptInterface public String startScan(String p){return start(false,p,null);}
+        @JavascriptInterface public String startEasy(boolean auto){return MainActivity.this.startEasy(auto);}
+        @JavascriptInterface public String submitCode(String code){return MainActivity.this.submitCode(code);}
+        @JavascriptInterface public void openWirelessSettings(){openWireless();}
+        @JavascriptInterface public String secureStatus(){return secure()?"granted":"not granted";}
         @JavascriptInterface public void cancelLocal(){cancel("لغو شد.");}
         @JavascriptInterface public String launch(String action){if(action==null||!action.matches("android\\.(settings\\.[A-Z_]+|media\\.action\\.[A-Z_]+|intent\\.action\\.[A-Z_]+)"))return "unavailable";try{Intent i=new Intent(action);if(i.resolveActivity(getPackageManager())==null)return "unavailable";startActivity(i);return "launched";}catch(Exception e){return "unavailable";}}
         @JavascriptInterface public String vibrateTest(){try{getSystemService(Vibrator.class).vibrate(VibrationEffect.createOneShot(450,VibrationEffect.DEFAULT_AMPLITUDE));return "requested";}catch(Exception e){return "unavailable";}}

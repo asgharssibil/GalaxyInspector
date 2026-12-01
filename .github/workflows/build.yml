@@ -1,4 +1,4 @@
-name: Build Galaxy Inspector V5
+name: Build Galaxy Inspector V5.1
 on:
   workflow_dispatch:
   push:
@@ -37,17 +37,17 @@ jobs:
         run: gradle --no-daemon :app:assembleDebug
       - name: Verify and rename APK
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk GalaxyInspector-V5.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose GalaxyInspector-V5.apk
-          sha256sum GalaxyInspector-V5.apk
+          cp app/build/outputs/apk/debug/app-debug.apk GalaxyInspector-V5.1.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose GalaxyInspector-V5.1.apk
+          sha256sum GalaxyInspector-V5.1.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: GalaxyInspector-V5-APK
-          path: GalaxyInspector-V5.apk
+          name: GalaxyInspector-V5.1-APK
+          path: GalaxyInspector-V5.1.apk
       - name: Publish prerelease
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="v5.0-alpha-${GITHUB_RUN_NUMBER}"
-          gh release create "$tag" GalaxyInspector-V5.apk --target "$GITHUB_SHA" --prerelease --title "Galaxy Inspector V5 alpha" --notes "Automated debug APK. Device testing pending."
+          tag="v5.1-alpha-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" GalaxyInspector-V5.1.apk --target "$GITHUB_SHA" --prerelease --title "Galaxy Inspector V5.1 alpha" --notes "Automated debug APK. Device testing pending."
