@@ -43,6 +43,7 @@ public class MainActivity extends Activity {
     private volatile boolean pendingConsent=false;
     private BroadcastReceiver codeReceiver;
     private volatile Future<?> job;
+    private volatile Thread activeWorker;
     private volatile AdbStream activeStream;
     private volatile Manager manager;
     private volatile String status="{\"state\":\"idle\",\"message\":\"\"}";
@@ -240,6 +241,7 @@ public class MainActivity extends Activity {
     }
     private synchronized String startEasy(boolean auto){
         if(busy)return "busy";busy=true;cancelled=false;codes.clear();originalWifi=wifi();
+        getPreferences(MODE_PRIVATE).edit().putBoolean("auto_opt_in",auto).apply();
         final long id=++generation;update(id,"busy","آماده‌سازی تست…","");
         runOnUiThread(()->{
             if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED){
@@ -254,6 +256,7 @@ public class MainActivity extends Activity {
     }
     private void launchEasy(long id,boolean auto){
         job=worker.submit(()->{
+            activeWorker=Thread.currentThread();
             String raw="",error="";Manager m=null;int initial=originalWifi;boolean optGranted=false;
             try{
                 checkCancel();if(manager==null)manager=new Manager(this);m=manager;
@@ -294,14 +297,14 @@ public class MainActivity extends Activity {
                 Thread.interrupted();
                 String cleanup;try{cleanup=restore(m,initial);}catch(Exception|LinkageError e){cleanup="بازیابی تأیید نشد؛ Wireless debugging را دستی بررسی کن.";}
                 if(m!=null)try{m.disconnect();}catch(Exception ignored){}
-                clearNotice();codes.clear();synchronized(MainActivity.this){busy=false;job=null;}
+                clearNotice();codes.clear();synchronized(MainActivity.this){busy=false;job=null;activeWorker=null;}
                 String suffix=" "+cleanup+(auto?(optGranted||secure()?" مجوز اختیاری کنترل اتصال حفظ شد.":" مجوز خودکار تأیید نشد؛ نوبت بعد ممکن است نیاز به روشن کردن دستی باشد."):"");
                 if(error.isEmpty()&&!raw.isEmpty()&&!cancelled)update(id,"done","اسکن تکمیل شد."+suffix,raw);else update(id,"error",(error.isEmpty()?"عملیات لغو شد.":error)+suffix,"");
             }
         });
     }
     private synchronized void cancel(String reason){
-        if(!busy)return;cancelled=true;codes.clear();if(job!=null)job.cancel(true);
+        if(!busy)return;cancelled=true;codes.clear();Thread t=activeWorker;if(t!=null)t.interrupt();
         AdbStream stream=activeStream;if(stream!=null)new Thread(()->{try{stream.close();}catch(Exception ignored){}}).start();
         if(job==null){busy=false;update(generation,"error",reason,"");clearNotice();}
     }
@@ -312,6 +315,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String submitCode(String code){return MainActivity.this.submitCode(code);}
         @JavascriptInterface public void openWirelessSettings(){openWireless();}
         @JavascriptInterface public String secureStatus(){return secure()?"granted":"not granted";}
+        @JavascriptInterface public boolean autoPreference(){return getPreferences(MODE_PRIVATE).getBoolean("auto_opt_in",false);}
         @JavascriptInterface public void cancelLocal(){cancel("لغو شد.");}
         @JavascriptInterface public String launch(String action){if(action==null||!action.matches("android\\.(settings\\.[A-Z_]+|media\\.action\\.[A-Z_]+|intent\\.action\\.[A-Z_]+)"))return "unavailable";try{Intent i=new Intent(action);if(i.resolveActivity(getPackageManager())==null)return "unavailable";startActivity(i);return "launched";}catch(Exception e){return "unavailable";}}
         @JavascriptInterface public String vibrateTest(){try{getSystemService(Vibrator.class).vibrate(VibrationEffect.createOneShot(450,VibrationEffect.DEFAULT_AMPLITUDE));return "requested";}catch(Exception e){return "unavailable";}}
