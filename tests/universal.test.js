@@ -13,4 +13,17 @@ assert.equal(evaluate("normalizeBattery({generic_full:'4500000',generic_design:'
 assert.equal(evaluate("normalizeBattery({generic_full:'4500000'},'pixel').capacityRatio"),undefined);
 assert.equal(evaluate("healthLabel(2)"),'خوب (وضعیت کیفی)');
 assert.equal(evaluate("normalizeBattery({oem_cycle:'-1'},'generic').cycles"),undefined);
-console.log('Universal profiles and battery normalization passed');
+assert.equal(evaluate("normalizeBattery({usage:'45261',generic_cycle:'0'},'samsung',0).cycles"),452.61);
+assert.equal(evaluate("normalizeBattery({usage:'45261',generic_cycle:'0'},'samsung',0).directCycles"),0);
+assert.equal(evaluate("normalizeBattery({usage:'45261',generic_cycle:'0'},'samsung',0).cycleConflict"),true);
+assert.equal(evaluate("normalizeBattery({usage:'45261',cycle:'425'},'samsung').directCycles"),425);
+assert.equal(evaluate("normalizeBattery({usage:'0',cycle:'425'},'samsung').cycles"),425);
+assert.equal(evaluate("normalizeBattery({usage:'0',cycle:'425'},'samsung').samsungUsageCycles"),0);
+assert.equal(evaluate("normalizeBattery({usage:'45261',generic_cycle:'0'},'xiaomi').cycles"),0);
+assert.equal(evaluate("normalizeBattery({usage:'45261',generic_cycle:'0'},'xiaomi').samsungUsageCycles"),undefined);
+const parser=html.slice(html.indexOf('function parseDeep(raw){'),html.indexOf('// BEGIN PARTS ANALYSIS'));
+vm.runInContext("function valid(v){return v!=null&&String(v).trim()!==''&&String(v)!=='-1';}\n"+parser,c);
+const fixture='GI_SCAN_V5_BEGIN\nscan_uid=2000\ndevice_model=SM-A566B\ndevice_brand=samsung\nmSavedBatteryAsoc: [99]\nmSavedBatteryBsoh: [96]\nmSavedBatteryUsage: [45261]\ngeneric_cycle=0\nGI_SCAN_V5_END';
+const parsed=evaluate('normalizeBattery(parseDeep('+JSON.stringify(fixture)+'),"samsung",0)');
+assert.equal(parsed.cycles,452.61);assert.equal(parsed.asoc,'99');assert.equal(parsed.bsoh,'96');assert.equal(parsed.directCycles,0);
+console.log('Universal profiles and Samsung cycle regression tests passed');
