@@ -240,6 +240,7 @@ public class MainActivity extends Activity {
         return wifi()==0?"Wireless debugging به وضعیت خاموش اولیه برگشت.":"خاموش شدن خودکار تأیید نشد؛ Wireless debugging را دستی خاموش کن.";
     }
     private synchronized String startEasy(boolean auto){
+        if(capacityActive)return "busy";
         if(Build.VERSION.SDK_INT<30)return "unsupported";
         if(busy)return "busy";busy=true;cancelled=false;codes.clear();originalWifi=wifi();
         getPreferences(MODE_PRIVATE).edit().putBoolean("auto_opt_in",auto).apply();
@@ -310,7 +311,45 @@ public class MainActivity extends Activity {
         if(job==null){busy=false;update(generation,"error",reason,"");clearNotice();}
     }
     @Override protected void onDestroy(){cancel("عملیات متوقف شد.");worker.shutdownNow();try{unregisterReceiver(codeReceiver);}catch(Exception ignored){}if(web!=null){web.removeJavascriptInterface("GalaxyNative");web.destroy();}super.onDestroy();}
+    private volatile boolean capacityActive=false, foreground=false;
+    @Override protected void onStart(){super.onStart();foreground=true;}
+    @Override protected void onStop(){foreground=false;endCapacity();super.onStop();}
+    private synchronized void endCapacity(){capacityActive=false;runOnUiThread(()->getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));}
+    private synchronized String beginCapacity(String mode){
+        if(!foreground)return "برنامه روی صفحه نیست";
+        if(busy||capacityActive)return "تست دیگری در حال اجراست";
+        if(!"charge".equals(mode)&&!"discharge".equals(mode))return "حالت نامعتبر";
+        capacityActive=true;
+        runOnUiThread(()->{if(capacityActive&&foreground)getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);});
+        return "started";
+    }
+    private String capacityReading(){
+        JSONObject o=new JSONObject();
+        try{
+            o.put("active",capacityActive&&foreground);o.put("t",SystemClock.elapsedRealtime());
+            Intent i=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if(i==null)return o.toString();
+            int level=i.getIntExtra(BatteryManager.EXTRA_LEVEL,-1),scale=i.getIntExtra(BatteryManager.EXTRA_SCALE,-1);
+            if(level>=0&&scale>0&&level<=scale)o.put("level",Math.round(100.0*level/scale));
+            int temp=i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Integer.MIN_VALUE);
+            if(temp!=Integer.MIN_VALUE)o.put("temp",temp/10.0);
+            o.put("plugged",i.getIntExtra(BatteryManager.EXTRA_PLUGGED,-1));
+            o.put("status",i.getIntExtra(BatteryManager.EXTRA_STATUS,-1));
+            BatteryManager bm=getSystemService(BatteryManager.class);
+            if(bm!=null){
+                int ua=bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+                int uah=bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+                if(ua!=Integer.MIN_VALUE)o.put("ua",ua);
+                if(uah!=Integer.MIN_VALUE&&uah>=0)o.put("uah",uah);
+            }
+            if(temp>=430||temp==Integer.MIN_VALUE)endCapacity();
+        }catch(Exception e){endCapacity();}
+        return o.toString();
+    }
     final class Bridge {
+        @JavascriptInterface public String capacityStart(String mode){return beginCapacity(mode);}
+        @JavascriptInterface public String capacitySample(){return capacityReading();}
+        @JavascriptInterface public void capacityStop(){endCapacity();}
         @JavascriptInterface public String localStatus(){return status;}
         @JavascriptInterface public String startEasy(boolean auto){return MainActivity.this.startEasy(auto);}
         @JavascriptInterface public String submitCode(String code){return MainActivity.this.submitCode(code);}
