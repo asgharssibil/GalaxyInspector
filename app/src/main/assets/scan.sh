@@ -7,6 +7,8 @@ echo 'GI_SCAN_V5_BEGIN'
 printf 'scan_uid=%s\n' "$(id -u)"
 printf 'capture_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 prop device_model ro.product.model
+prop device_brand ro.product.brand
+prop device_manufacturer ro.product.manufacturer
 prop device_serial ro.serialno
 prop csc ro.csc.sales_code
 prop knox ro.boot.warranty_bit
@@ -77,4 +79,54 @@ readone fingerprint_type /sys/class/fingerprint/fingerprint/type /sys/class/fing
 readone fingerprint_sensor /sys/class/fingerprint/fingerprint/name
 readone camera_rear_sensor /sys/class/camera/rear/rear_sensorid
 readone camera_front_sensor /sys/class/camera/front/front_sensorid
+# Portable power_supply fields (same battery node for ratio).
+readone generic_cycle "$B/cycle_count"
+readone generic_full "$B/charge_full"
+readone generic_design "$B/charge_full_design"
+readone generic_battery_serial "$B/serial_number"
+readone generic_battery_status "$B/status"
+readone generic_battery_health "$B/health"
+readone generic_panel_name /sys/class/graphics/fb0/msm_fb_panel_info /sys/class/drm/card0-DSI-1/panel_name
+readone emmc_serial /sys/block/mmcblk0/device/serial
+readone emmc_model /sys/block/mmcblk0/device/name
+readone emmc_life /sys/block/mmcblk0/device/life_time
+readone emmc_eol /sys/block/mmcblk0/device/pre_eol_info
+# OEM adapters: candidate paths; no undocumented conversion.
+brand="$(getprop ro.product.brand | tr '[:upper:]' '[:lower:]')"
+manufacturer="$(getprop ro.product.manufacturer | tr '[:upper:]' '[:lower:]')"
+case "$brand $manufacturer" in
+ *samsung*) echo oem_profile=samsung; prop oem_ui ro.build.version.oneui;;
+ *xiaomi*|*redmi*|*poco*|*blackshark*) echo oem_profile=xiaomi
+   prop oem_ui ro.mi.os.version.name
+   readone oem_cycle /sys/class/power_supply/bms/cycle_count
+   readone oem_health_raw /sys/class/power_supply/bms/soh
+   readone oem_fcc_raw /sys/class/power_supply/bms/charge_full
+   readone oem_design_raw /sys/class/power_supply/bms/charge_full_design;;
+ *google*) echo oem_profile=pixel
+   readone oem_cycle /sys/class/power_supply/bms/cycle_count
+   readone oem_health_raw /sys/class/power_supply/battery/health
+   readone oem_fcc_raw /sys/class/power_supply/bms/charge_full;;
+ *oneplus*|*oppo*|*realme*) echo oem_profile=oplus
+   prop oem_ui ro.build.version.oplusrom
+   readone oem_cycle /sys/class/power_supply/bms/cycle_count
+   readone oem_health_raw /sys/class/power_supply/battery/soh /sys/class/power_supply/bms/soh
+   readone oem_fcc_raw /sys/class/power_supply/bms/charge_full;;
+ *vivo*|*iqoo*) echo oem_profile=vivo
+   prop oem_ui ro.vivo.os.version
+   readone oem_cycle /sys/class/power_supply/bms/cycle_count
+   readone oem_health_raw /sys/class/power_supply/bms/soh;;
+ *motorola*|*lenovo*) echo oem_profile=motorola
+   readone oem_cycle /sys/class/power_supply/bms/cycle_count
+   readone oem_health_raw /sys/class/power_supply/battery/health;;
+ *huawei*|*honor*) echo oem_profile=huawei
+   prop oem_ui ro.build.version.emui
+   readone oem_cycle /sys/class/power_supply/bms/cycle_count
+   readone oem_health_raw /sys/class/power_supply/Battery/health;;
+ *nothing*) echo oem_profile=nothing
+   prop oem_ui ro.nothing.version
+   readone oem_cycle /sys/class/power_supply/bms/cycle_count
+   readone oem_health_raw /sys/class/power_supply/bms/soh;;
+ *) echo oem_profile=generic;;
+esac
+
 echo 'GI_SCAN_V5_END'

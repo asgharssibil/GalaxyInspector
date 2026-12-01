@@ -66,14 +66,14 @@ public class MainActivity extends Activity {
                 }
             }else{
                 KeyPairGenerator gen=KeyPairGenerator.getInstance("RSA");gen.initialize(2048);KeyPair kp=gen.generateKeyPair();key=kp.getPrivate();
-                X500Name name=new X500Name("CN=Galaxy Inspector 5.1");long now=System.currentTimeMillis();
+                X500Name name=new X500Name("CN=Phone Inspector 6.0");long now=System.currentTimeMillis();
                 cert=new JcaX509CertificateConverter().getCertificate(new JcaX509v3CertificateBuilder(name,new BigInteger(128,new SecureRandom()).add(BigInteger.ONE),new Date(now-86400000L),new Date(now+5L*31536000000L),name,kp.getPublic()).build(new JcaContentSignerBuilder("SHA256withRSA").build(key)));
                 FileOutputStream out=f.startWrite();try{DataOutputStream d=new DataOutputStream(out);byte[] k=key.getEncoded(),c=cert.getEncoded();d.writeInt(k.length);d.write(k);d.writeInt(c.length);d.write(c);d.flush();f.finishWrite(out);}catch(Exception e){f.failWrite(out);throw e;}
             }
         }
         @Override protected PrivateKey getPrivateKey(){return key;}
         @Override protected Certificate getCertificate(){return cert;}
-        @Override protected String getDeviceName(){return "Galaxy Inspector 5.1";}
+        @Override protected String getDeviceName(){return "Phone Inspector 6.0";}
     }
     private static String read(InputStream in,int max) throws IOException {
         try(InputStream input=in; ByteArrayOutputStream out=new ByteArrayOutputStream()) {
@@ -83,7 +83,7 @@ public class MainActivity extends Activity {
     private static String file(String path){try{return read(new FileInputStream(path),64000).trim();}catch(Exception e){return "";}}
     private static void put(JSONObject d,String k,Object v){try{d.put(k,v==null?"":String.valueOf(v));}catch(Exception ignored){}}
     private JSONObject snapshot(){JSONObject d=new JSONObject();
-        for(String[] pair:new String[][]{{"model",Build.MODEL},{"manufacturer",Build.MANUFACTURER},{"brand",Build.BRAND},{"device",Build.DEVICE},{"product",Build.PRODUCT},{"hardware",Build.HARDWARE},{"board",Build.BOARD},{"bootloader",Build.BOOTLOADER},{"build_id",Build.ID},{"display_build",Build.DISPLAY},{"fingerprint",Build.FINGERPRINT},{"build_type",Build.TYPE},{"build_tags",Build.TAGS},{"soc",Build.SOC_MODEL},{"soc_maker",Build.SOC_MANUFACTURER},{"android",Build.VERSION.RELEASE},{"patch",Build.VERSION.SECURITY_PATCH},{"incremental",Build.VERSION.INCREMENTAL},{"radio",Build.getRadioVersion()},{"abis",Arrays.toString(Build.SUPPORTED_ABIS)}})put(d,pair[0],pair[1]);
+        for(String[] pair:new String[][]{{"model",Build.MODEL},{"manufacturer",Build.MANUFACTURER},{"brand",Build.BRAND},{"device",Build.DEVICE},{"product",Build.PRODUCT},{"hardware",Build.HARDWARE},{"board",Build.BOARD},{"bootloader",Build.BOOTLOADER},{"build_id",Build.ID},{"display_build",Build.DISPLAY},{"fingerprint",Build.FINGERPRINT},{"build_type",Build.TYPE},{"build_tags",Build.TAGS},{"soc",Build.VERSION.SDK_INT>=31?Build.SOC_MODEL:Build.HARDWARE},{"soc_maker",Build.VERSION.SDK_INT>=31?Build.SOC_MANUFACTURER:""},{"android",Build.VERSION.RELEASE},{"patch",Build.VERSION.SECURITY_PATCH},{"incremental",Build.VERSION.INCREMENTAL},{"radio",Build.getRadioVersion()},{"abis",Arrays.toString(Build.SUPPORTED_ABIS)}})put(d,pair[0],pair[1]);
         put(d,"sdk",Build.VERSION.SDK_INT);put(d,"uptime_ms",SystemClock.elapsedRealtime());put(d,"cores",Runtime.getRuntime().availableProcessors());put(d,"boot_count",Settings.Global.getInt(getContentResolver(),"boot_count",-1));
         Intent b=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         if(b!=null){for(String k:new String[]{"level","scale","health","status","plugged","temperature","voltage","cycle_count"})put(d,k,b.getIntExtra(k,Integer.MIN_VALUE));put(d,"cycle_count_alt",b.getIntExtra("android.os.extra.CYCLE_COUNT",Integer.MIN_VALUE));put(d,"technology",b.getStringExtra("technology"));for(String[] p:new String[][]{{"samsung_asoc","asoc"},{"samsung_bsoh","bsoh"},{"samsung_usage","battery_usage"}})put(d,p[0],b.getIntExtra(p[1],Integer.MIN_VALUE));}
@@ -124,7 +124,7 @@ public class MainActivity extends Activity {
         String html=read(getAssets().open("index.html"),200000).replace("__NATIVE_JSON__",snapshot().toString().replace("<","\\u003c").replace("\u2028","\\u2028").replace("\u2029","\\u2029"));
         web=new WebView(this);web.getSettings().setJavaScriptEnabled(true);web.getSettings().setDomStorageEnabled(true);web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);web.getSettings().setBlockNetworkLoads(true);
         web.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){return true;}});
-        web.addJavascriptInterface(new Bridge(),"GalaxyNative");android.widget.FrameLayout root=new android.widget.FrameLayout(this);root.setBackgroundColor(0xff0b1220);root.addView(web,new android.widget.FrameLayout.LayoutParams(-1,-1));root.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars()|android.view.WindowInsets.Type.displayCutout());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;});setContentView(root);root.requestApplyInsets();web.loadDataWithBaseURL("https://galaxyinspector.invalid/",html,"text/html","UTF-8",null);
+        web.addJavascriptInterface(new Bridge(),"GalaxyNative");android.widget.FrameLayout root=new android.widget.FrameLayout(this);root.setBackgroundColor(0xff0b1220);root.addView(web,new android.widget.FrameLayout.LayoutParams(-1,-1));root.setOnApplyWindowInsetsListener((v,insets)->{if(Build.VERSION.SDK_INT>=30){android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars()|android.view.WindowInsets.Type.displayCutout());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);}else{v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());}return insets;});setContentView(root);root.requestApplyInsets();web.loadDataWithBaseURL("https://galaxyinspector.invalid/",html,"text/html","UTF-8",null);
     }catch(Exception e){android.widget.TextView t=new android.widget.TextView(this);t.setText("Initialization error: "+e.getClass().getSimpleName());setContentView(t);}}
     private synchronized void update(long id,String state,String msg,String raw){if(id!=generation)return;JSONObject j=new JSONObject();put(j,"state",state);put(j,"message",msg);put(j,"raw",raw);status=j.toString();}
     private static int port(String s){if(s==null||!s.matches("[0-9]{1,5}"))throw new IllegalArgumentException();int p=Integer.parseInt(s);if(p<1||p>65535)throw new IllegalArgumentException();return p;}
@@ -155,7 +155,7 @@ public class MainActivity extends Activity {
     }
     private void notice(String msg,boolean reply){
         runOnUiThread(()->{try{
-            Notification.Builder b=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_search).setContentTitle("Galaxy Inspector").setContentText(msg).setStyle(new Notification.BigTextStyle().bigText(msg)).setOnlyAlertOnce(true).setOngoing(true);
+            Notification.Builder b=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_search).setContentTitle("Phone Inspector").setContentText(msg).setStyle(new Notification.BigTextStyle().bigText(msg)).setOnlyAlertOnce(true).setOngoing(true);
             Intent back=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
             b.setContentIntent(PendingIntent.getActivity(this,51,back,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT));
             if(reply){
@@ -240,6 +240,7 @@ public class MainActivity extends Activity {
         return wifi()==0?"Wireless debugging به وضعیت خاموش اولیه برگشت.":"خاموش شدن خودکار تأیید نشد؛ Wireless debugging را دستی خاموش کن.";
     }
     private synchronized String startEasy(boolean auto){
+        if(Build.VERSION.SDK_INT<30)return "unsupported";
         if(busy)return "busy";busy=true;cancelled=false;codes.clear();originalWifi=wifi();
         getPreferences(MODE_PRIVATE).edit().putBoolean("auto_opt_in",auto).apply();
         final long id=++generation;update(id,"busy","آماده‌سازی تست…","");

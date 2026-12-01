@@ -1,0 +1,16 @@
+const fs=require('node:fs');const vm=require('node:vm');const assert=require('node:assert/strict');
+const html=fs.readFileSync('app/src/main/assets/index.html','utf8');
+const c=vm.createContext({});vm.runInContext(html.split('// BEGIN UNIVERSAL ENGINE')[1].split('// END UNIVERSAL ENGINE')[0],c);
+for(const [brand,manufacturer,expected] of [['Samsung','Samsung','samsung'],['POCO','Xiaomi','xiaomi'],['Pixel','Google','pixel'],['OnePlus','OPPO','oplus'],['iQOO','vivo','vivo'],['motorola','Motorola','motorola'],['HONOR','HONOR','huawei'],['Nothing','Nothing','nothing'],['ASUS','ASUS','generic']])assert.equal(vm.runInContext('oemProfile('+JSON.stringify(brand)+','+JSON.stringify(manufacturer)+')',c),expected);
+const evaluate=e=>vm.runInContext(e,c);
+assert.equal(evaluate("normalizeBattery({usage:'45261'},'samsung').cycles"),452.61);
+assert.equal(evaluate("normalizeBattery({usage:'45261',asoc:'99'},'xiaomi').cycles"),undefined);
+assert.equal(evaluate("normalizeBattery({usage:'45261',asoc:'99'},'xiaomi').asoc"),undefined);
+assert.equal(evaluate("normalizeBattery({generic_cycle:'0'},'generic').cycles"),0);
+assert.equal(evaluate("normalizeBattery({},'generic',100).cycles"),100);
+assert.equal(evaluate("normalizeBattery({generic_full:'4500000',generic_design:'5000000'},'pixel').capacityRatio"),90);
+assert.equal(evaluate("normalizeBattery({generic_full:'4500000',generic_design:'0'},'pixel').capacityRatio"),undefined);
+assert.equal(evaluate("normalizeBattery({generic_full:'4500000'},'pixel').capacityRatio"),undefined);
+assert.equal(evaluate("healthLabel(2)"),'خوب (وضعیت کیفی)');
+assert.equal(evaluate("normalizeBattery({oem_cycle:'-1'},'generic').cycles"),undefined);
+console.log('Universal profiles and battery normalization passed');
