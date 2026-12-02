@@ -1,4 +1,4 @@
 pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); maven { url 'https://maven-central.storage-download.googleapis.com/maven2/'; content { includeGroup 'org.bouncycastle' } }; mavenCentral(); maven { url 'https://jitpack.io' } } }
+dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); maven { url 'https://maven-central.storage-download.googleapis.com/maven2/'; content { excludeGroup 'com.github.MuntashirAkon' } }; mavenCentral(); maven { url 'https://jitpack.io' } } }
 rootProject.name = 'GalaxyInspectorV5'
 include ':app'
