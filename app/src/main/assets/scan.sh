@@ -159,8 +159,7 @@ probe forensic_battery_auth "$B/authentic"
 # No raw bugreport, broad logcat or private partition access.
 case "$brand $manufacturer" in
  *samsung*)
-  logs=$(timeout 5 logcat -d -t 600 -s healthd:I 2>/dev/null | grep -E 'healthd.*efs_buf:[[:space:]]*[-0-9 ]+
- | tail -n 1)
+  logs=$(timeout 5 logcat -d -t 600 -s healthd:I 2>/dev/null | grep -E 'healthd.*efs_buf:[[:space:]]*[-0-9 ]+$' | tail -n 1)
   if [ -n "$logs" ]; then printf 'forensic_efs_raw=%s\n' "$(printf '%s' "$logs" | sed 's/.*efs_buf:[[:space:]]*//' | head -c 300)"; fi
   repair=$(timeout 3 service list 2>/dev/null | grep -Ei 'repair|replacement|part.?history|calibration' | cut -c 1-200 | head -n 12 | tr '\r\n' ';')
   if [ -n "$repair" ]; then printf 'forensic_repair_services=%s\n' "$repair"; fi
