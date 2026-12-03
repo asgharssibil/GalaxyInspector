@@ -4,6 +4,10 @@ import android.app.*;
 import android.content.*;
 import android.os.*;
 import android.net.nsd.NsdManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.wifi.WifiManager;
 import android.net.nsd.NsdServiceInfo;
 import android.content.pm.PackageManager;
 import android.util.AtomicFile;
@@ -140,6 +144,68 @@ public class MainActivity extends Activity {
         }}finally{activeStream=null;}
         String raw=out.toString("UTF-8");if(!complete(raw))throw new IOException("Incomplete or different device");return raw;
     }
+    // Only the platform's local-only hotspot API, with user consent. No tethered
+    // internet, legacy TCP port, root, or hidden privilege escalation.
+    private volatile boolean pendingHotspot;
+    private static final int SCAN_PERMISSIONS=61;
+    private boolean connectedWifi(){
+        try{
+            ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+            if(cm==null)return false;
+            for(Network n:cm.getAllNetworks()){
+                NetworkCapabilities c=cm.getNetworkCapabilities(n);
+                if(c!=null&&c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))return true;
+            }
+        }catch(Exception ignored){}
+        return false;
+    }
+    private String hotspotPermission(){
+        return Build.VERSION.SDK_INT>=33?"android.permission.NEARBY_WIFI_DEVICES":"android.permission.ACCESS_FINE_LOCATION";
+    }
+    private boolean hotspotAllowed(){
+        return checkSelfPermission(hotspotPermission())==PackageManager.PERMISSION_GRANTED;
+    }
+    private static final class LocalHotspot implements AutoCloseable {
+        private WifiManager.LocalOnlyHotspotReservation reservation;
+        private boolean closed;
+        private final CountDownLatch ready=new CountDownLatch(1);
+        synchronized void accept(WifiManager.LocalOnlyHotspotReservation r){
+            if(closed){r.close();return;}
+            reservation=r;ready.countDown();
+        }
+        synchronized void stopped(){reservation=null;ready.countDown();}
+        synchronized boolean active(){return !closed&&reservation!=null;}
+        @Override public synchronized void close(){
+            closed=true;
+            if(reservation!=null){try{reservation.close();}catch(Exception ignored){}reservation=null;}
+            ready.countDown();
+        }
+    }
+    private LocalHotspot requestLocalHotspot(long id) throws InterruptedException {
+        if(!hotspotAllowed()||!foreground)return null;
+        WifiManager wm=(WifiManager)getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        if(wm==null)return null;
+        final LocalHotspot lease=new LocalHotspot();
+        update(id,"busy","در حال ساخت هات‌اسپات محلی بدون اینترنت…","");
+        runOnUiThread(()->{
+            if(cancelled||!busy||generation!=id){lease.close();return;}
+            try{
+                wm.startLocalOnlyHotspot(new WifiManager.LocalOnlyHotspotCallback(){
+                    @Override public void onStarted(WifiManager.LocalOnlyHotspotReservation r){lease.accept(r);}
+                    @Override public void onStopped(){lease.stopped();}
+                    @Override public void onFailed(int reason){lease.stopped();}
+                },new Handler(Looper.getMainLooper()));
+            }catch(Exception e){lease.close();}
+        });
+        try{
+            long until=SystemClock.elapsedRealtime()+12000;
+            while(SystemClock.elapsedRealtime()<until){checkCancel();if(lease.ready.await(250,TimeUnit.MILLISECONDS))break;}
+            if(!lease.active()){lease.close();return null;}
+            // Wait for the interface before initiating any DNS-SD discovery.
+            Thread.sleep(800);checkCancel();
+            return lease;
+        }catch(InterruptedException e){lease.close();throw e;}
+    }
     private boolean secure(){return checkSelfPermission(SECURE)==PackageManager.PERMISSION_GRANTED;}
     private int wifi(){try{return Settings.Global.getInt(getContentResolver(),WIFI,-1);}catch(Exception e){return -1;}}
     private boolean setWifi(int value){try{return secure()&&Settings.Global.putInt(getContentResolver(),WIFI,value);}catch(Exception e){return false;}}
@@ -240,43 +306,66 @@ public class MainActivity extends Activity {
         for(int i=0;i<15&&wifi()!=0;i++){try{Thread.sleep(100);}catch(InterruptedException e){break;}}
         return wifi()==0?"Wireless debugging به وضعیت خاموش اولیه برگشت.":"خاموش شدن خودکار تأیید نشد؛ Wireless debugging را دستی خاموش کن.";
     }
-    private synchronized String startEasy(boolean auto){
-        if(capacityActive)return "busy";
+    private synchronized String startEasy(boolean auto,boolean hotspot){
+        if(capacityActive||busy)return "busy";
         if(Build.VERSION.SDK_INT<30)return "unsupported";
-        if(busy)return "busy";busy=true;cancelled=false;codes.clear();originalWifi=wifi();
-        getPreferences(MODE_PRIVATE).edit().putBoolean("auto_opt_in",auto).apply();
+        busy=true;cancelled=false;codes.clear();originalWifi=wifi();
+        getPreferences(MODE_PRIVATE).edit().putBoolean("auto_opt_in",auto).putBoolean("hotspot_opt_in",hotspot).apply();
+        pendingConsent=auto;pendingHotspot=hotspot;
         final long id=++generation;update(id,"busy","آماده‌سازی تست…","");
         runOnUiThread(()->{
-            if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED){
-                pendingConsent=auto;requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},51);
-            }else launchEasy(id,auto);
+            ArrayList<String> permissions=new ArrayList<>();
+            if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED)permissions.add("android.permission.POST_NOTIFICATIONS");
+            // On API 37+ do not request an experimental no-network start.
+            if(hotspot&&Build.VERSION.SDK_INT<37&&!connectedWifi()&&!hotspotAllowed()){
+                if(Build.VERSION.SDK_INT<33)permissions.add("android.permission.ACCESS_COARSE_LOCATION");
+                permissions.add(hotspotPermission());
+            }
+            if(!permissions.isEmpty())requestPermissions(permissions.toArray(new String[0]),SCAN_PERMISSIONS);
+            else launchEasy(id,auto,hotspot);
         });
         return "started";
     }
     @Override public void onRequestPermissionsResult(int req,String[] permissions,int[] results){
         super.onRequestPermissionsResult(req,permissions,results);
-        if(req==51&&busy&&!cancelled)launchEasy(generation,pendingConsent);
+        if(req==SCAN_PERMISSIONS&&busy&&!cancelled)launchEasy(generation,pendingConsent,pendingHotspot);
     }
-    private void launchEasy(long id,boolean auto){
+    private void launchEasy(long id,boolean auto,boolean hotspot){
         job=worker.submit(()->{
             activeWorker=Thread.currentThread();
-            String raw="",error="";Manager m=null;int initial=originalWifi;boolean optGranted=false;
+            String raw="",error="";Manager m=null;LocalHotspot lease=null;int initial=originalWifi;boolean optGranted=false;boolean offline=false;
             try{
                 checkCancel();if(manager==null)manager=new Manager(this);m=manager;
-                if(wifi()!=1&&auto&&secure())setWifi(1);
-                if(wifi()!=1){
+                offline=!connectedWifi();
+                // Reuse a still-authorized TLS session if the OS exposes one.
+                int p=-1;boolean paired=getPreferences(MODE_PRIVATE).getBoolean("paired",false);
+                if(offline&&wifi()==1&&paired){
+                    update(id,"busy","در حال بررسی اتصال محلی فعال و مجاز…","");
+                    try{p=connectLocal(m);}catch(Exception e){checkCancel();}
+                }
+                if(offline&&p<0){
+                    if(Build.VERSION.SDK_INT>=37)throw new IOException("Android 17+: راه‌اندازی اسکن عمیق بدون شبکه Wi-Fi تأییدشده پشتیبانی نمی‌شود");
+                    if(!hotspot)throw new IOException("هات‌اسپات محلی غیرفعال است");
+                    lease=requestLocalHotspot(id);
+                    if(lease==null)throw new IOException("هات‌اسپات محلی در دسترس نیست یا مجوز داده نشده");
+                    update(id,"busy","هات‌اسپات محلی آماده است؛ بررسی امکان اتصال مجاز…","");
+                }
+                if(p<0&&wifi()!=1&&auto&&secure())setWifi(1);
+                if(p<0&&wifi()!=1){
+                    if(offline)throw new IOException("سیستم Wireless debugging را روی هات‌اسپات محلی فعال نکرد؛ اتصال خارجی برای اسکن عمیق لازم است");
                     update(id,"busy","Wireless debugging را در صفحه تنظیمات روشن کن؛ در صورت نمایش پیام شبکه، فقط شبکه مورد اعتماد را تأیید کن.","");
                     notice("در تنظیمات Wireless debugging را روشن کن.",false);openWireless();
                     long until=SystemClock.elapsedRealtime()+120000;
                     while(wifi()!=1&&SystemClock.elapsedRealtime()<until){checkCancel();Thread.sleep(500);}
                     if(wifi()!=1)throw new IOException("Wireless debugging is off");
                 }
-                checkCancel();int p=-1;
-                if(getPreferences(MODE_PRIVATE).getBoolean("paired",false)){
+                checkCancel();
+                if(p<0&&paired){
                     update(id,"busy","در حال پیدا کردن خودکار اتصال قبلی…","");
                     try{p=connectLocal(m);}catch(Exception e){checkCancel();}
                 }
                 if(p<0){
+                    if(offline)throw new IOException("اتصال قبلی پیدا نشد؛ جفت‌سازی اولیه یا اتصال مجاز نیاز به شبکه سازگار دارد");
                     update(id,"busy","در Wireless debugging گزینه Pair device with pairing code را بزن. کد را از اعلان وارد کن؛ در صورت نبود اعلان از Split screen و کادر برنامه استفاده کن.","");
                     notice("Pair device with pairing code را بزن؛ کد را از همین اعلان وارد کن.",true);
                     openWireless();long until=SystemClock.elapsedRealtime()+120000;int pp=-1;
@@ -295,21 +384,22 @@ public class MainActivity extends Activity {
                 checkCancel();update(id,"busy","در حال خواندن اطلاعات باتری و قطعات…","");notice("اسکن عمیق در حال اجراست.",false);
                 raw=runScan(m,p);
             }catch(InterruptedException e){error="عملیات لغو شد.";}
-            catch(Exception|LinkageError e){error="اسکن کامل نشد: "+e.getClass().getSimpleName()+" / "+String.valueOf(e.getMessage())+". اتصال وای‌فای، اجازه سامسونگ و وضعیت جفت‌سازی را بررسی کن.";}
+            catch(Exception|LinkageError e){error="اسکن عمیق کامل نشد: "+String.valueOf(e.getMessage())+". تست‌های عمومی همچنان قابل اجرا هستند.";}
             finally{
                 Thread.interrupted();
                 String cleanup;try{cleanup=restore(m,initial);}catch(Exception|LinkageError e){cleanup="بازیابی تأیید نشد؛ Wireless debugging را دستی بررسی کن.";}
                 if(m!=null)try{m.disconnect();}catch(Exception ignored){}
+                if(lease!=null){lease.close();cleanup+=" درخواست هات‌اسپات محلی آزاد شد.";}
                 clearNotice();codes.clear();synchronized(MainActivity.this){busy=false;job=null;activeWorker=null;}
                 String suffix=" "+cleanup+(auto?(optGranted||secure()?" مجوز اختیاری کنترل اتصال حفظ شد.":" مجوز خودکار تأیید نشد؛ نوبت بعد ممکن است نیاز به روشن کردن دستی باشد."):"");
-                if(error.isEmpty()&&!raw.isEmpty()&&!cancelled)update(id,"done","اسکن تکمیل شد."+suffix,raw);else update(id,"error",(error.isEmpty()?"عملیات لغو شد.":error)+suffix,"");
+                if(error.isEmpty()&&!raw.isEmpty()&&!cancelled)update(id,"done","اسکن تکمیل شد."+suffix,raw);else update(id,cancelled?"cancelled":"error",(error.isEmpty()?"عملیات لغو شد.":error)+suffix,"");
             }
         });
     }
     private synchronized void cancel(String reason){
         if(!busy)return;cancelled=true;codes.clear();Thread t=activeWorker;if(t!=null)t.interrupt();
         AdbStream stream=activeStream;if(stream!=null)new Thread(()->{try{stream.close();}catch(Exception ignored){}}).start();
-        if(job==null){busy=false;update(generation,"error",reason,"");clearNotice();}
+        if(job==null){busy=false;update(generation,"cancelled",reason,"");clearNotice();}
     }
     @Override protected void onDestroy(){cancel("عملیات متوقف شد.");worker.shutdownNow();if(updater!=null)updater.close();try{unregisterReceiver(codeReceiver);}catch(Exception ignored){}if(web!=null){web.removeJavascriptInterface("GalaxyNative");web.destroy();}super.onDestroy();}
     private volatile boolean capacityActive=false, foreground=false;
@@ -356,7 +446,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String capacitySample(){return capacityReading();}
         @JavascriptInterface public void capacityStop(){endCapacity();}
         @JavascriptInterface public String localStatus(){return status;}
-        @JavascriptInterface public String startEasy(boolean auto){return MainActivity.this.startEasy(auto);}
+        @JavascriptInterface public String startEasy(boolean auto,boolean hotspot){return MainActivity.this.startEasy(auto,hotspot);}
+        @JavascriptInterface public boolean hotspotPreference(){return getPreferences(MODE_PRIVATE).getBoolean("hotspot_opt_in",true);}
         @JavascriptInterface public String submitCode(String code){return MainActivity.this.submitCode(code);}
         @JavascriptInterface public void openWirelessSettings(){openWireless();}
         @JavascriptInterface public String secureStatus(){return secure()?"granted":"not granted";}
