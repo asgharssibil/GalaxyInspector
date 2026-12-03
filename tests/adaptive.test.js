@@ -1,0 +1,5 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const h=fs.readFileSync('app/src/main/assets/index.html','utf8'),j=fs.readFileSync('app/src/main/java/com/galaxyinspector/mobile/v5/MainActivity.java','utf8'),s=fs.readFileSync('app/src/main/java/com/galaxyinspector/mobile/v5/ShellScanService.java','utf8');
+assert.ok(h.includes("allowShizuku"));assert.ok(h.includes("renderNativeFallback()"));assert.ok(h.includes("isLiveShell(source)"));assert.ok(j.includes("Shizuku.getUid()==2000"));assert.ok(j.includes(".daemon(false)"));assert.ok(s.includes('context.getAssets().open("scan.sh")'));assert.ok(s.includes('data.dataAvail()!=0'));assert.ok(s.includes("android.os.Process.myUid()!=2000"));assert.ok(j.includes("Build.VERSION.SDK_INT<37&&wifi()!=1&&auto&&secure()"));assert.ok(!j.includes("if(Build.VERSION.SDK_INT>=37)throw new IOException"));
+for(const x of h.matchAll(/<script>([\s\S]*?)<\/script>/g))new vm.Script(x[1].replace('__NATIVE_JSON__','{}'));
+console.log('Adaptive scan wiring and JS syntax checks passed');

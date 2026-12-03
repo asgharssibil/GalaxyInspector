@@ -34,6 +34,7 @@ import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import io.github.muntashirakon.adb.AbsAdbConnectionManager;
 import io.github.muntashirakon.adb.AdbStream;
+import rikka.shizuku.Shizuku;
 
 public class MainActivity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -131,7 +132,7 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){return true;}});
         web.addJavascriptInterface(new Bridge(),"GalaxyNative");android.widget.FrameLayout root=new android.widget.FrameLayout(this);root.setBackgroundColor(0xff0b1220);root.addView(web,new android.widget.FrameLayout.LayoutParams(-1,-1));root.setOnApplyWindowInsetsListener((v,insets)->{if(Build.VERSION.SDK_INT>=30){android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars()|android.view.WindowInsets.Type.displayCutout());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);}else{v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());}return insets;});setContentView(root);root.requestApplyInsets();web.loadDataWithBaseURL("https://galaxyinspector.invalid/",html,"text/html","UTF-8",null);
     }catch(Exception e){android.widget.TextView t=new android.widget.TextView(this);t.setText("Initialization error: "+e.getClass().getSimpleName());setContentView(t);}}
-    private synchronized void update(long id,String state,String msg,String raw){if(id!=generation)return;JSONObject j=new JSONObject();put(j,"state",state);put(j,"message",msg);put(j,"raw",raw);status=j.toString();}
+    private synchronized void update(long id,String state,String msg,String raw){if(id!=generation)return;JSONObject j=new JSONObject();put(j,"state",state);put(j,"message",msg);put(j,"raw",raw);put(j,"source",scanSource);status=j.toString();}
     private static int port(String s){if(s==null||!s.matches("[0-9]{1,5}"))throw new IllegalArgumentException();int p=Integer.parseInt(s);if(p<1||p>65535)throw new IllegalArgumentException();return p;}
     private boolean complete(String raw){List<String> l=Arrays.asList(raw.replace("\r","").split("\n"));return l.contains("GI_SCAN_V5_BEGIN")&&l.contains("GI_SCAN_V5_END")&&l.contains("scan_uid=2000")&&l.contains("device_model="+Build.MODEL);}
     private String runScan(Manager m,int p) throws Exception {
@@ -146,7 +147,8 @@ public class MainActivity extends Activity {
     }
     // Only the platform's local-only hotspot API, with user consent. No tethered
     // internet, legacy TCP port, root, or hidden privilege escalation.
-    private volatile boolean pendingHotspot;
+    private volatile boolean pendingHotspot,pendingShizuku;
+    private volatile String scanSource="Local ADB / Shell UID 2000";
     private static final int SCAN_PERMISSIONS=61;
     private boolean connectedWifi(){
         try{
@@ -294,6 +296,7 @@ public class MainActivity extends Activity {
         return secure();
     }
     private String restore(Manager m,int initial){
+        if(Build.VERSION.SDK_INT>=37)return "اتصال قطع شد؛ به علت محدودیت مشاهده وضعیت Debugging در Android 17، تنظیم اولیه را دستی بررسی کن." ;
         if(initial==1)return "اتصال قطع شد؛ Wireless debugging از قبل روشن بود و تغییر نکرد.";
         if(initial!=0)return "اتصال قطع شد؛ وضعیت اولیه مشخص نبود، تنظیم را دستی بررسی کن.";
         if(wifi()==0)return "Wireless debugging خاموش است.";
@@ -306,52 +309,103 @@ public class MainActivity extends Activity {
         for(int i=0;i<15&&wifi()!=0;i++){try{Thread.sleep(100);}catch(InterruptedException e){break;}}
         return wifi()==0?"Wireless debugging به وضعیت خاموش اولیه برگشت.":"خاموش شدن خودکار تأیید نشد؛ Wireless debugging را دستی خاموش کن.";
     }
-    private synchronized String startEasy(boolean auto,boolean hotspot){
+    private boolean shizukuReady(){
+        try{return Shizuku.pingBinder()&&!Shizuku.isPreV11()&&Shizuku.getUid()==2000&&Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED;}catch(Exception|LinkageError e){return false;}
+    }
+    private boolean authorizeShizuku(long id) throws InterruptedException {
+        if(shizukuReady())return true;
+        try{
+            if(!Shizuku.pingBinder()||Shizuku.isPreV11()||Shizuku.shouldShowRequestPermissionRationale())return false;
+            CountDownLatch result=new CountDownLatch(1);
+            final int request=663;
+            Shizuku.OnRequestPermissionResultListener listener=(code,grant)->{if(code==request)result.countDown();};
+            Shizuku.addRequestPermissionResultListener(listener);
+            try{
+                update(id,"busy","در صورت نمایش پیام Shizuku، دسترسی اسکن خواندنی را تأیید کن.","");
+                runOnUiThread(()->{try{if(!cancelled&&busy)Shizuku.requestPermission(request);else result.countDown();}catch(Exception e){result.countDown();}});
+                long end=SystemClock.elapsedRealtime()+25000;
+                while(SystemClock.elapsedRealtime()<end){checkCancel();if(result.await(250,TimeUnit.MILLISECONDS))break;}
+                return shizukuReady();
+            }finally{Shizuku.removeRequestPermissionResultListener(listener);}
+        }catch(InterruptedException e){throw e;}catch(Exception|LinkageError e){return false;}
+    }
+    private String scanWithShizuku(long id) throws Exception {
+        if(!authorizeShizuku(id))return "";
+        final Shizuku.UserServiceArgs args=new Shizuku.UserServiceArgs(new ComponentName(getPackageName(),ShellScanService.class.getName())).processNameSuffix("readonly_scan").daemon(false).version(15);
+        final CountDownLatch ready=new CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicReference<IBinder> binder=new java.util.concurrent.atomic.AtomicReference<>();
+        final ServiceConnection conn=new ServiceConnection(){
+            @Override public void onServiceConnected(ComponentName n,IBinder b){binder.set(b);ready.countDown();}
+            @Override public void onServiceDisconnected(ComponentName n){binder.set(null);ready.countDown();}
+        };
+        try{
+            Shizuku.bindUserService(args,conn);
+            long end=SystemClock.elapsedRealtime()+12000;
+            while(SystemClock.elapsedRealtime()<end){checkCancel();if(ready.await(250,TimeUnit.MILLISECONDS))break;}
+            IBinder service=binder.get();if(service==null)throw new IOException("Shizuku service unavailable");
+            update(id,"busy","در حال اسکن خواندنی با سرویس مجاز Shizuku…","");
+            Parcel data=Parcel.obtain(),reply=Parcel.obtain();
+            try{
+                data.writeInterfaceToken(ShellScanService.DESCRIPTOR);
+                if(!service.transact(ShellScanService.SCAN,data,reply,0))throw new IOException("Shizuku scan unavailable");
+                reply.readException();String raw=reply.readString();checkCancel();
+                if(raw==null||!complete(raw))throw new IOException("Shizuku report incomplete");
+                return raw;
+            }finally{data.recycle();reply.recycle();}
+        }finally{
+            try{Shizuku.unbindUserService(args,conn,true);}catch(Exception ignored){}
+        }
+    }
+    private synchronized String startEasy(boolean auto,boolean hotspot,boolean shizuku){
         if(capacityActive||busy)return "busy";
         if(Build.VERSION.SDK_INT<30)return "unsupported";
-        busy=true;cancelled=false;codes.clear();originalWifi=wifi();
+        busy=true;cancelled=false;codes.clear();originalWifi=Build.VERSION.SDK_INT>=37?-1:wifi();scanSource="Local ADB / Shell UID 2000";
         getPreferences(MODE_PRIVATE).edit().putBoolean("auto_opt_in",auto).putBoolean("hotspot_opt_in",hotspot).apply();
-        pendingConsent=auto;pendingHotspot=hotspot;
+        pendingConsent=auto;pendingHotspot=hotspot;pendingShizuku=shizuku;
         final long id=++generation;update(id,"busy","آماده‌سازی تست…","");
         runOnUiThread(()->{
             ArrayList<String> permissions=new ArrayList<>();
             if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED)permissions.add("android.permission.POST_NOTIFICATIONS");
-            // On API 37+ do not request an experimental no-network start.
-            if(hotspot&&Build.VERSION.SDK_INT<37&&!connectedWifi()&&!hotspotAllowed()){
+            // Public local-only hotspot API is opt-in and may be rejected by any OS.
+            if(hotspot&&!connectedWifi()&&!hotspotAllowed()&&!(shizuku&&shizukuReady())){
                 if(Build.VERSION.SDK_INT<33)permissions.add("android.permission.ACCESS_COARSE_LOCATION");
                 permissions.add(hotspotPermission());
             }
             if(!permissions.isEmpty())requestPermissions(permissions.toArray(new String[0]),SCAN_PERMISSIONS);
-            else launchEasy(id,auto,hotspot);
+            else launchEasy(id,auto,hotspot,shizuku);
         });
         return "started";
     }
     @Override public void onRequestPermissionsResult(int req,String[] permissions,int[] results){
         super.onRequestPermissionsResult(req,permissions,results);
-        if(req==SCAN_PERMISSIONS&&busy&&!cancelled)launchEasy(generation,pendingConsent,pendingHotspot);
+        if(req==SCAN_PERMISSIONS&&busy&&!cancelled)launchEasy(generation,pendingConsent,pendingHotspot,pendingShizuku);
     }
-    private void launchEasy(long id,boolean auto,boolean hotspot){
+    private void launchEasy(long id,boolean auto,boolean hotspot,boolean shizuku){
         job=worker.submit(()->{
             activeWorker=Thread.currentThread();
-            String raw="",error="";Manager m=null;LocalHotspot lease=null;int initial=originalWifi;boolean optGranted=false;boolean offline=false;
+            String raw="",error="";Manager m=null;LocalHotspot lease=null;int initial=originalWifi;boolean optGranted=false;boolean offline=false;boolean usedShizuku=false;
             try{
-                checkCancel();if(manager==null)manager=new Manager(this);m=manager;
+                checkCancel();
+                if(shizuku){
+                    try{raw=scanWithShizuku(id);if(!raw.isEmpty()){usedShizuku=true;scanSource="Shizuku / Shell UID 2000";return;}}
+                    catch(InterruptedException e){throw e;}catch(Exception|LinkageError e){raw="";checkCancel();}
+                }
+                if(manager==null)manager=new Manager(this);m=manager;
                 offline=!connectedWifi();
                 // Reuse a still-authorized TLS session if the OS exposes one.
                 int p=-1;boolean paired=getPreferences(MODE_PRIVATE).getBoolean("paired",false);
-                if(offline&&wifi()==1&&paired){
+                if(paired){
                     update(id,"busy","در حال بررسی اتصال محلی فعال و مجاز…","");
                     try{p=connectLocal(m);}catch(Exception e){checkCancel();}
                 }
                 if(offline&&p<0){
-                    if(Build.VERSION.SDK_INT>=37)throw new IOException("Android 17+: راه‌اندازی اسکن عمیق بدون شبکه Wi-Fi تأییدشده پشتیبانی نمی‌شود");
                     if(!hotspot)throw new IOException("هات‌اسپات محلی غیرفعال است");
                     lease=requestLocalHotspot(id);
                     if(lease==null)throw new IOException("هات‌اسپات محلی در دسترس نیست یا مجوز داده نشده");
                     update(id,"busy","هات‌اسپات محلی آماده است؛ بررسی امکان اتصال مجاز…","");
                 }
-                if(p<0&&wifi()!=1&&auto&&secure())setWifi(1);
-                if(p<0&&wifi()!=1){
+                if(p<0&&Build.VERSION.SDK_INT<37&&wifi()!=1&&auto&&secure())setWifi(1);
+                if(p<0&&Build.VERSION.SDK_INT<37&&wifi()!=1){
                     if(offline)throw new IOException("سیستم Wireless debugging را روی هات‌اسپات محلی فعال نکرد؛ اتصال خارجی برای اسکن عمیق لازم است");
                     update(id,"busy","Wireless debugging را در صفحه تنظیمات روشن کن؛ در صورت نمایش پیام شبکه، فقط شبکه مورد اعتماد را تأیید کن.","");
                     notice("در تنظیمات Wireless debugging را روشن کن.",false);openWireless();
@@ -365,7 +419,7 @@ public class MainActivity extends Activity {
                     try{p=connectLocal(m);}catch(Exception e){checkCancel();}
                 }
                 if(p<0){
-                    if(offline)throw new IOException("اتصال قبلی پیدا نشد؛ جفت‌سازی اولیه یا اتصال مجاز نیاز به شبکه سازگار دارد");
+                    if(offline)throw new IOException("اتصال مجاز روی هات‌اسپات پیدا نشد. در Android 17 ممکن است سیستم به شبکه Wi-Fi واقعی یا سرویس Shizuku از قبل فعال نیاز داشته باشد");
                     update(id,"busy","در Wireless debugging گزینه Pair device with pairing code را بزن. کد را از اعلان وارد کن؛ در صورت نبود اعلان از Split screen و کادر برنامه استفاده کن.","");
                     notice("Pair device with pairing code را بزن؛ کد را از همین اعلان وارد کن.",true);
                     openWireless();long until=SystemClock.elapsedRealtime()+120000;int pp=-1;
@@ -380,18 +434,18 @@ public class MainActivity extends Activity {
                     update(id,"busy","جفت‌سازی موفق؛ اتصال و اسکن خودکار…","");notice("جفت‌سازی موفق؛ به برنامه برگرد.",false);p=connectLocal(m);
                 }
                 checkCancel();
-                if(auto){update(id,"busy","در حال فعال‌سازی اختیاری کنترل اتصال برای دفعات بعد…","");optGranted=grantAuto(m);}
+                if(auto&&Build.VERSION.SDK_INT<37){update(id,"busy","در حال فعال‌سازی اختیاری کنترل اتصال برای دفعات بعد…","");optGranted=grantAuto(m);}
                 checkCancel();update(id,"busy","در حال خواندن اطلاعات باتری و قطعات…","");notice("اسکن عمیق در حال اجراست.",false);
                 raw=runScan(m,p);
             }catch(InterruptedException e){error="عملیات لغو شد.";}
             catch(Exception|LinkageError e){error="اسکن عمیق کامل نشد: "+String.valueOf(e.getMessage())+". تست‌های عمومی همچنان قابل اجرا هستند.";}
             finally{
                 Thread.interrupted();
-                String cleanup;try{cleanup=restore(m,initial);}catch(Exception|LinkageError e){cleanup="بازیابی تأیید نشد؛ Wireless debugging را دستی بررسی کن.";}
+                String cleanup;try{cleanup=usedShizuku?"اسکن Shizuku پایان یافت؛ تنظیم Debugging تغییر نکرد.":restore(m,initial);}catch(Exception|LinkageError e){cleanup="بازیابی تأیید نشد؛ Wireless debugging را دستی بررسی کن.";}
                 if(m!=null)try{m.disconnect();}catch(Exception ignored){}
                 if(lease!=null){lease.close();cleanup+=" درخواست هات‌اسپات محلی آزاد شد.";}
                 clearNotice();codes.clear();synchronized(MainActivity.this){busy=false;job=null;activeWorker=null;}
-                String suffix=" "+cleanup+(auto?(optGranted||secure()?" مجوز اختیاری کنترل اتصال حفظ شد.":" مجوز خودکار تأیید نشد؛ نوبت بعد ممکن است نیاز به روشن کردن دستی باشد."):"");
+                String suffix=" "+cleanup+(auto&&!usedShizuku&&Build.VERSION.SDK_INT<37?(optGranted||secure()?" مجوز اختیاری کنترل اتصال حفظ شد.":" مجوز خودکار تأیید نشد؛ نوبت بعد ممکن است نیاز به روشن کردن دستی باشد."):"");
                 if(error.isEmpty()&&!raw.isEmpty()&&!cancelled)update(id,"done","اسکن تکمیل شد."+suffix,raw);else update(id,cancelled?"cancelled":"error",(error.isEmpty()?"عملیات لغو شد.":error)+suffix,"");
             }
         });
@@ -437,6 +491,13 @@ public class MainActivity extends Activity {
         }catch(Exception e){endCapacity();}
         return o.toString();
     }
+    private String openVendorApp(){
+        if(!"samsung".equalsIgnoreCase(Build.MANUFACTURER))return "unavailable";
+        for(String pkg:new String[]{"com.samsung.android.voc","com.samsung.android.app.repaircal"}){
+            try{Intent intent=getPackageManager().getLaunchIntentForPackage(pkg);if(intent!=null){runOnUiThread(()->{try{startActivity(intent);}catch(Exception ignored){}});return "launched";}}catch(Exception ignored){}
+        }
+        return "unavailable";
+    }
     final class Bridge {
         @JavascriptInterface public String updateStatus(){return updater.status();}
         @JavascriptInterface public void updateCheck(){updater.check();}
@@ -446,7 +507,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String capacitySample(){return capacityReading();}
         @JavascriptInterface public void capacityStop(){endCapacity();}
         @JavascriptInterface public String localStatus(){return status;}
-        @JavascriptInterface public String startEasy(boolean auto,boolean hotspot){return MainActivity.this.startEasy(auto,hotspot);}
+        @JavascriptInterface public String startEasy(boolean auto,boolean hotspot,boolean shizuku){return MainActivity.this.startEasy(auto,hotspot,shizuku);}
+        @JavascriptInterface public String nativeSnapshot(){return snapshot().toString();}
+        @JavascriptInterface public String shizukuStatus(){return shizukuReady()?"ready":Shizuku.pingBinder()?"permission":"inactive";}
+        @JavascriptInterface public String openVendorDiagnostics(){return openVendorApp();}
         @JavascriptInterface public boolean hotspotPreference(){return getPreferences(MODE_PRIVATE).getBoolean("hotspot_opt_in",true);}
         @JavascriptInterface public String submitCode(String code){return MainActivity.this.submitCode(code);}
         @JavascriptInterface public void openWirelessSettings(){openWireless();}

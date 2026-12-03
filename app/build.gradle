@@ -2,12 +2,14 @@ plugins { id 'com.android.application' }
 android {
  namespace 'com.galaxyinspector.mobile.v5'
  compileSdk 35
- defaultConfig { applicationId 'com.phoneinspector.mobile'; minSdk 26; targetSdk 35; versionCode 14; versionName '6.5.0' }
+ defaultConfig { applicationId 'com.phoneinspector.mobile'; minSdk 26; targetSdk 35; versionCode 15; versionName '6.6.0' }
  packaging { resources { excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*', 'META-INF/versions/9/OSGI-INF/MANIFEST.MF'] } }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 dependencies {
  implementation 'com.github.MuntashirAkon:libadb-android:3.1.1'
+ implementation 'dev.rikka.shizuku:api:13.1.5'
+ implementation 'dev.rikka.shizuku:provider:13.1.5'
  implementation 'org.conscrypt:conscrypt-android:2.5.3'
  implementation 'org.bouncycastle:bcpkix-jdk18on:1.81'
 }
