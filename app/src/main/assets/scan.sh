@@ -129,4 +129,45 @@ case "$brand $manufacturer" in
  *) echo oem_profile=generic;;
 esac
 
+# Factory and repair evidence, read-only. No calibration/reset commands.
+# Every unavailable probe remains absent, never interpreted as "original".
+echo 'forensic_scan_version=1'
+# Record individual paths so evidence has provenance. Do not dump EFS or user logs.
+probe() {
+ k=$1; shift
+ for p in "$@"; do
+  v=$(timeout 2 cat "$p" 2>/dev/null | head -c 512 | tr '\r\n' ' ')
+  if [ -n "$v" ] && [ -n "$(printf '%s' "$v" | tr -d ' ')" ]; then
+   printf '%s=%s\n%s_path=%s\n' "$k" "$v" "$k" "$p"
+   return
+  fi
+ done
+}
+probe forensic_panel_octa /sys/class/lcd/panel/octa_id /sys/class/lcd/panel0/octa_id /sys/class/lcd/panel1/octa_id
+probe forensic_panel_cell /sys/class/lcd/panel/cell_id /sys/class/lcd/panel0/cell_id
+probe forensic_panel_date /sys/class/lcd/panel/manufacture_date /sys/class/lcd/panel0/manufacture_date
+probe forensic_rear_info /sys/class/camera/rear/rear_moduleinfo
+probe forensic_rear_af /sys/class/camera/rear/rear_afcal
+probe forensic_rear_paf /sys/class/camera/rear/rear_f2_paf_cal_check
+probe forensic_front_af /sys/class/camera/front/front_afcal
+probe forensic_front_info /sys/class/camera/front/front_caminfo
+probe forensic_wide_info /sys/class/camera/rear/rear2_moduleinfo
+probe forensic_tele_info /sys/class/camera/rear/rear3_moduleinfo
+probe forensic_battery_id "$B/batt_serial_number" "$B/serial_number"
+probe forensic_battery_auth "$B/authentic"
+# Collect only numeric healthd EFS buffer lines, bounded to a few recent entries.
+# No raw bugreport, broad logcat or private partition access.
+case "$brand $manufacturer" in
+ *samsung*)
+  logs=$(timeout 5 logcat -d -t 600 -s healthd:I 2>/dev/null | grep -E 'healthd.*efs_buf:[[:space:]]*[-0-9 ]+
+ | tail -n 1)
+  if [ -n "$logs" ]; then printf 'forensic_efs_raw=%s\n' "$(printf '%s' "$logs" | sed 's/.*efs_buf:[[:space:]]*//' | head -c 300)"; fi
+  repair=$(timeout 3 service list 2>/dev/null | grep -Ei 'repair|replacement|part.?history|calibration' | cut -c 1-200 | head -n 12 | tr '\r\n' ';')
+  if [ -n "$repair" ]; then printf 'forensic_repair_services=%s\n' "$repair"; fi
+  if timeout 3 pm path com.samsung.android.app.repaircal 2>/dev/null | grep -q '^package:'; then echo 'forensic_repair_app=present'; fi
+  if timeout 3 pm path com.samsung.android.app.repair 2>/dev/null | grep -q '^package:'; then echo 'forensic_repair_app_alt=present'; fi
+ ;;
+esac
+echo 'forensic_scan_complete=1'
+
 echo 'GI_SCAN_V5_END'

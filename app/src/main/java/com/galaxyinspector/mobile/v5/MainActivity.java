@@ -121,7 +121,7 @@ public class MainActivity extends Activity {
         return d;
     }
     @Override public void onCreate(Bundle b){super.onCreate(b);setupNotice();updater=new ReleaseUpdater(this);try{
-        script=read(getAssets().open("scan.sh"),16000);
+        script=read(getAssets().open("scan.sh"),24000);
         String html=read(getAssets().open("index.html"),200000).replace("__NATIVE_JSON__",snapshot().toString().replace("<","\\u003c").replace("\u2028","\\u2028").replace("\u2029","\\u2029"));
         web=new WebView(this);web.getSettings().setJavaScriptEnabled(true);web.getSettings().setDomStorageEnabled(true);web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);web.getSettings().setBlockNetworkLoads(true);
         web.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){return true;}});
@@ -133,7 +133,7 @@ public class MainActivity extends Activity {
     private String runScan(Manager m,int p) throws Exception {
         if(!m.isConnected())throw new IOException("Not connected");
         // Fixed asset only; no externally provided command or host.
-        String command="shell:/system/bin/timeout 45 /system/bin/sh -c '"+script.replace("'","'\\''")+"'";
+        String command="shell:/system/bin/timeout 90 /system/bin/sh -c '"+script.replace("'","'\\''")+"'";
         ByteArrayOutputStream out=new ByteArrayOutputStream();
         try(AdbStream stream=m.openStream(command)){activeStream=stream;try(InputStream in=stream.openInputStream()){
             byte[] buf=new byte[4096];while(true){int n;try{n=in.read(buf);}catch(IOException e){if(complete(out.toString("UTF-8")))break;throw e;}if(n<0)break;if(out.size()+n>180000)throw new IOException("Output limit");out.write(buf,0,n);if(complete(out.toString("UTF-8")))break;}
