@@ -39,6 +39,7 @@ jobs:
           node tests/universal.test.js
           node tests/capacity.test.js
           node tests/forensics.test.js
+          node tests/navigation.test.js
           sh -n app/src/main/assets/scan.sh
       - name: Compile release
         run: gradle --no-daemon :app:assembleRelease
